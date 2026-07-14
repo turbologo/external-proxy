@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-func RunProxy(duration time.Duration, certsPath, nginxSettingsPath, kubeNamespace string) {
+func RunProxy(duration time.Duration, certsPath, nginxSettingsPath string, kubeNamespaces []string, defaultCertSecret string) {
 	appFs := afero.NewOsFs()
 	nginx := NewNginx(appFs, certsPath, nginxSettingsPath)
-	kubeApi := NewKubeApi(kubeNamespace)
+	kubeApi := NewKubeApi(kubeNamespaces, defaultCertSecret)
 
 	for {
 		SynchronizeServers(nginx, kubeApi, nginx.certsPath)
