@@ -47,6 +47,13 @@ func NewKubeApi(namespaces []string, defaultCertSecret string) *KubeApi {
 	return &KubeApi{clientset: clientset, namespaces: namespaces, defaultCertSecret: defaultCertSecret}
 }
 
+// candidate is an annotated ingress claiming a domain, together with the
+// objects of its namespace.
+type candidate struct {
+	src     *nsObjects
+	ingress *networkingv1.Ingress
+}
+
 func (api *KubeApi) ReadServers() ([]Server, error) {
 	var all []nsObjects
 	for _, ns := range api.namespaces {
@@ -61,48 +68,113 @@ func (api *KubeApi) ReadServers() ([]Server, error) {
 		all = append(all, nsObjects{namespace: ns, ingresses: ingresses.Items, secrets: secrets.Items})
 	}
 
-	var defaultCert *Cert
-	var servers []Server
-	seen := make(map[string]bool)
-	for _, src := range all {
-		for _, ingress := range src.ingresses {
-			annotations := ingress.Annotations
-			domain, hasDomain := annotations["external-proxy/domain"]
-			serverSnippets, hasServerSnippets := annotations["external-proxy/server-snippets"]
+	// Group annotated ingresses by domain; a domain may be claimed by several
+	// ingresses (e.g. a re-provisioned site leaving an orphaned twin behind).
+	var domains []string
+	byDomain := make(map[string][]candidate)
+	for si := range all {
+		src := &all[si]
+		for ii := range src.ingresses {
+			ingress := &src.ingresses[ii]
+			domain, hasDomain := ingress.Annotations["external-proxy/domain"]
+			_, hasServerSnippets := ingress.Annotations["external-proxy/server-snippets"]
 			if !hasDomain || !hasServerSnippets {
 				continue
 			}
-			if seen[domain] {
-				log.Printf("Duplicate external-proxy/domain %s (ingress %s/%s), skipping", domain, ingress.Namespace, ingress.Name)
-				continue
+			if _, ok := byDomain[domain]; !ok {
+				domains = append(domains, domain)
 			}
-
-			cert := resolveCert(all, domain)
-			if cert == nil {
-				if api.defaultCertSecret == "" {
-					log.Printf("No certificate for domain %s and no default cert secret configured, skipping", domain)
-					continue
-				}
-				if defaultCert == nil {
-					c, err := api.fetchSecretRef(api.defaultCertSecret)
-					if err != nil {
-						return nil, fmt.Errorf("fetch default cert secret %s: %w", api.defaultCertSecret, err)
-					}
-					defaultCert = c
-				}
-				cert = defaultCert
-			}
-
-			seen[domain] = true
-			servers = append(servers, Server{
-				Domain:  domain,
-				Snippet: serverSnippets,
-				Cert:    *cert,
-			})
+			byDomain[domain] = append(byDomain[domain], candidate{src: src, ingress: ingress})
 		}
 	}
 
+	var defaultCert *Cert
+	var servers []Server
+	for _, domain := range domains {
+		cands := byDomain[domain]
+		winner := pickIngress(cands)
+		if len(cands) > 1 {
+			log.Printf("Domain %s is claimed by %d ingresses, using %s/%s",
+				domain, len(cands), winner.ingress.Namespace, winner.ingress.Name)
+		}
+
+		// The winner's own spec.tls secret takes precedence, so the served
+		// certificate always belongs to the object that won the domain.
+		cert := ownCert(winner)
+		if cert == nil {
+			cert = resolveCert(all, domain)
+		}
+		if cert == nil {
+			if api.defaultCertSecret == "" {
+				log.Printf("No certificate for domain %s and no default cert secret configured, skipping", domain)
+				continue
+			}
+			if defaultCert == nil {
+				c, err := api.fetchSecretRef(api.defaultCertSecret)
+				if err != nil {
+					return nil, fmt.Errorf("fetch default cert secret %s: %w", api.defaultCertSecret, err)
+				}
+				defaultCert = c
+			}
+			cert = defaultCert
+		}
+
+		servers = append(servers, Server{
+			Domain:  domain,
+			Snippet: winner.ingress.Annotations["external-proxy/server-snippets"],
+			Cert:    *cert,
+		})
+	}
+
 	return servers, nil
+}
+
+// pickIngress chooses which of the ingresses claiming a domain to serve.
+// Masters with an issued certificate win: an ingress whose own spec.tls
+// secret exists outranks one without (its twin is an orphan or is still
+// being provisioned), a non-minion outranks a minion. Within the same rank
+// the newest object wins — after a site re-provision the fresh ingress is
+// the live one.
+func pickIngress(cands []candidate) candidate {
+	best := cands[0]
+	bestRank := candidateRank(best)
+	for _, c := range cands[1:] {
+		rank := candidateRank(c)
+		if rank > bestRank ||
+			(rank == bestRank && c.ingress.CreationTimestamp.After(best.ingress.CreationTimestamp.Time)) {
+			best, bestRank = c, rank
+		}
+	}
+	return best
+}
+
+func candidateRank(c candidate) int {
+	if ownCert(c) != nil {
+		return 2
+	}
+	if c.ingress.Annotations["nginx.org/mergeable-ingress-type"] != "minion" {
+		return 1
+	}
+	return 0
+}
+
+// ownCert returns the certificate referenced by the ingress's own spec.tls
+// secretName, if that secret exists in its namespace.
+func ownCert(c candidate) *Cert {
+	for _, tls := range c.ingress.Spec.TLS {
+		if tls.SecretName == "" {
+			continue
+		}
+		for i := range c.src.secrets {
+			if c.src.secrets[i].Name != tls.SecretName {
+				continue
+			}
+			if cert := certFromSecret(&c.src.secrets[i]); cert != nil {
+				return cert
+			}
+		}
+	}
+	return nil
 }
 
 // resolveCert finds the TLS certificate for a domain:
