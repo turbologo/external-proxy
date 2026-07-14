@@ -47,3 +47,17 @@ func TestSelectRemovedServers(t *testing.T) {
 		t.Errorf("Expected %v, got %v", expected, removed)
 	}
 }
+
+func TestFillTemplateVars(t *testing.T) {
+	s := Server{
+		Domain:  "*.example.site",
+		Snippet: "cert={{ .CertFile }} key={{ .KeyFile }} dir={{ .CertsPath }} domain={{ .Domain }}",
+	}
+	if err := s.FillTemplate("/etc/nginx/certs"); err != nil {
+		t.Fatalf("FillTemplate: %v", err)
+	}
+	want := "cert=/etc/nginx/certs/example.site.crt key=/etc/nginx/certs/example.site.key dir=/etc/nginx/certs domain=*.example.site"
+	if s.Snippet != want {
+		t.Errorf("got %q, want %q", s.Snippet, want)
+	}
+}

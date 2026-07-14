@@ -6,7 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
+
+// certFileBase is the file-name base for a domain's cert/key pair. Wildcard
+// domains drop the "*." prefix: the cert for *.example.site is written as
+// example.site.crt — the convention server snippets reference.
+func certFileBase(domain string) string {
+	return strings.TrimPrefix(domain, "*.")
+}
 
 type ProxyServer interface {
 	WriteServer(server Server) error
@@ -30,8 +38,8 @@ func NewNginx(fs afero.Fs, certsPath, sitesPath string) *Nginx {
 }
 
 func (nginx *Nginx) WriteServer(server Server) error {
-	crtPath := filepath.Join(nginx.certsPath, server.Domain+".crt")
-	keyPath := filepath.Join(nginx.certsPath, server.Domain+".key")
+	crtPath := filepath.Join(nginx.certsPath, certFileBase(server.Domain)+".crt")
+	keyPath := filepath.Join(nginx.certsPath, certFileBase(server.Domain)+".key")
 	if err := afero.WriteFile(nginx.fs, crtPath, []byte(server.Cert.Certificate), 0600); err != nil {
 		return err
 	}
@@ -68,8 +76,8 @@ func (nginx *Nginx) ReadServers() ([]Server, error) {
 			continue
 		}
 
-		crtPath := filepath.Join(nginx.certsPath, fmt.Sprintf("%s.crt", domain))
-		keyPath := filepath.Join(nginx.certsPath, fmt.Sprintf("%s.key", domain))
+		crtPath := filepath.Join(nginx.certsPath, certFileBase(domain)+".crt")
+		keyPath := filepath.Join(nginx.certsPath, certFileBase(domain)+".key")
 		crtBytes, err := os.ReadFile(crtPath)
 		if err != nil {
 			fmt.Printf("Failed to read cert for %s: %v\n", domain, err)
