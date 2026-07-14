@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"path/filepath"
 	"text/template"
 )
 
@@ -22,7 +23,20 @@ func (s *Server) FillTemplate(certsPath string) error {
 		return err
 	}
 
-	data := struct{ CertsPath string }{CertsPath: certsPath}
+	// CertFile/KeyFile are the exact paths WriteServer uses for this server,
+	// so snippets can reference them without knowing the naming convention
+	// (wildcard domains drop the "*." prefix).
+	data := struct {
+		CertsPath string
+		Domain    string
+		CertFile  string
+		KeyFile   string
+	}{
+		CertsPath: certsPath,
+		Domain:    s.Domain,
+		CertFile:  filepath.Join(certsPath, certFileBase(s.Domain)+".crt"),
+		KeyFile:   filepath.Join(certsPath, certFileBase(s.Domain)+".key"),
+	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return err

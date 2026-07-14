@@ -69,9 +69,14 @@ external-proxy/domain: example.com
 
 The certificate for a domain is resolved in order:
 
-1. a `kubernetes.io/tls` secret annotated `external-proxy/domain: <domain>` in any watched namespace;
-2. the `spec.tls[].secretName` of any watched ingress whose host matches the domain (the secret is read from that ingress's namespace);
-3. the `--defaultCertSecret`, if set — otherwise the domain is skipped.
+1. the annotated ingress's own `spec.tls[].secretName`;
+2. a `kubernetes.io/tls` secret annotated `external-proxy/domain: <domain>` in any watched namespace;
+3. the `spec.tls[].secretName` of any watched ingress whose host matches the domain (the secret is read from that ingress's namespace);
+4. the `--defaultCertSecret`, if set — otherwise the domain is skipped.
+
+When several ingresses claim the same domain, the one with an issued certificate wins (then non-minions, then the newest).
+
+Cert/key files are written as `<domain>.crt` / `<domain>.key`; wildcard domains drop the `*.` prefix (`*.example.site` → `example.site.crt`). Snippets can avoid hardcoding the convention with the template variables `{{ .CertFile }}`, `{{ .KeyFile }}`, `{{ .Domain }}` (besides `{{ .CertsPath }}`).
 
 ## Release
 
