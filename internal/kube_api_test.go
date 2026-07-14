@@ -2,6 +2,7 @@ package internal
 
 import (
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -170,6 +171,78 @@ func TestReadServersIgnoresUnannotated(t *testing.T) {
 	servers := readServers(t, api)
 	if len(servers) != 0 {
 		t.Errorf("want no servers, got %v", servers)
+	}
+}
+
+// Two masters claim the same domain (re-provisioned site left an orphan);
+// only one still has its own TLS secret — it wins regardless of order, and
+// the other's dangling secretName is ignored.
+func TestReadServersDuplicateDomainPrefersIssuedTLS(t *testing.T) {
+	old := annotatedIngress("website-builder", "old-external", "dup.com", "OLD", "old-cert")
+	old.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 12, 21, 18, 40, 0, time.UTC))
+	orphan := annotatedIngress("website-builder", "orphan-external", "dup.com", "ORPHAN", "orphan-cert")
+	orphan.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 13, 10, 0, 0, 0, time.UTC))
+	clientset := fake.NewClientset(
+		old, orphan,
+		// only the older ingress's secret exists; the newer twin is dangling
+		tlsSecret("website-builder", "old-cert", map[string]string{"external-proxy/domain": "dup.com"}, "OLDCRT", "OLDKEY"),
+	)
+	api := &KubeApi{clientset: clientset, namespaces: []string{"website-builder"}}
+
+	servers := readServers(t, api)
+	s, ok := servers["dup.com"]
+	if !ok || len(servers) != 1 {
+		t.Fatalf("want exactly dup.com, got %v", servers)
+	}
+	if s.Snippet != "OLD" || s.Cert.Certificate != "OLDCRT" {
+		t.Errorf("issued-TLS ingress should win: %+v", s)
+	}
+}
+
+// Both duplicates have issued certificates -> the newest ingress wins and its
+// OWN certificate is served (not the twin's, even though both secrets are
+// annotated with the domain).
+func TestReadServersDuplicateDomainNewestIssuedWins(t *testing.T) {
+	old := annotatedIngress("website-builder", "old-external", "dup.com", "OLD", "old-cert")
+	old.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 12, 21, 18, 6, 0, time.UTC))
+	fresh := annotatedIngress("website-builder", "fresh-external", "dup.com", "FRESH", "fresh-cert")
+	fresh.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 12, 21, 18, 40, 0, time.UTC))
+	clientset := fake.NewClientset(
+		old, fresh,
+		tlsSecret("website-builder", "old-cert", map[string]string{"external-proxy/domain": "dup.com"}, "OLDCRT", "OLDKEY"),
+		tlsSecret("website-builder", "fresh-cert", map[string]string{"external-proxy/domain": "dup.com"}, "FRESHCRT", "FRESHKEY"),
+	)
+	api := &KubeApi{clientset: clientset, namespaces: []string{"website-builder"}}
+
+	servers := readServers(t, api)
+	if s := servers["dup.com"]; s.Snippet != "FRESH" || s.Cert.Certificate != "FRESHCRT" {
+		t.Errorf("newest issued ingress and its own cert should win: %+v", s)
+	}
+}
+
+// A domain under provisioning: duplicates but no certificate issued anywhere
+// yet -> the newest non-minion still gets served with the default cert.
+func TestReadServersDuplicateProvisioningUsesDefaultCert(t *testing.T) {
+	minion := annotatedIngress("website-builder", "prov-minion", "prov.com", "MINION", "")
+	minion.Annotations["nginx.org/mergeable-ingress-type"] = "minion"
+	minion.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC))
+	master := annotatedIngress("website-builder", "prov-external", "prov.com", "MASTER", "prov-cert")
+	master.Annotations["nginx.org/mergeable-ingress-type"] = "master"
+	master.CreationTimestamp = metav1.NewTime(time.Date(2026, 7, 14, 11, 0, 0, 0, time.UTC))
+	clientset := fake.NewClientset(
+		minion, master,
+		// prov-cert not issued yet
+		tlsSecret("nginx-ingress", "default-server-cert", nil, "DEFCRT", "DEFKEY"),
+	)
+	api := &KubeApi{
+		clientset:         clientset,
+		namespaces:        []string{"website-builder"},
+		defaultCertSecret: "nginx-ingress/default-server-cert",
+	}
+
+	servers := readServers(t, api)
+	if s := servers["prov.com"]; s.Snippet != "MASTER" || s.Cert.Certificate != "DEFCRT" {
+		t.Errorf("certless master should win over newer minion and use the default cert: %+v", s)
 	}
 }
 
