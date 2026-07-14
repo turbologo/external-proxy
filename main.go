@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/egor-lukin/external-proxy/cmd"
+	"github.com/turbologo/external-proxy/cmd"
 )
 
 func main() {

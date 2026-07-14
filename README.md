@@ -2,13 +2,19 @@
 
 Simple external proxy server for k8s. It implements reverse proxy and tls termination on edge server outside k8s cluster but using k8s annotations for configuration.
 
+Turbologo fork of [egor-lukin/external-proxy](https://github.com/egor-lukin/external-proxy), adding:
+
+- **multiple namespaces** — `--kubeNamespace` takes a comma-separated list;
+- **cross-namespace certificate lookup** — when the annotated ingress carries no certificate (e.g. a mergeable-ingress minion), the certificate is resolved through any watched ingress serving the same host via its `spec.tls.secretName`;
+- **default certificate fallback** — `--defaultCertSecret=namespace/name` (e.g. the nginx-ingress default server certificate) is served for domains with no certificate anywhere; without it such domains are skipped instead of being written with empty cert files;
+- `$KUBECONFIG` is honored (falls back to `$HOME/.kube/config`).
+
 ## Install
 
 ```sh
-curl -L https://github.com/egor-lukin/external-proxy/releases/download/v0.0.1/external-proxy -o external-proxy
+curl -L https://github.com/turbologo/external-proxy/releases/download/v0.1.0/external-proxy -o external-proxy
 sudo mv external-proxy /usr/local/bin/external-proxy 
 sudo chmod +x /usr/local/bin/external-proxy
-
 ```
 
 ## Usage
@@ -16,7 +22,7 @@ sudo chmod +x /usr/local/bin/external-proxy
 - Run proxy
 
 ``` sh
-external-proxy run --certsPath=certsPath --kubeNamespace=default --interval=10s --nginxSettingsPath=/etc/nginx/sites-enabled
+external-proxy run --certsPath=certsPath --kubeNamespace=website-builder,turbologo --defaultCertSecret=nginx-ingress/default-server-cert --interval=10s --nginxSettingsPath=/etc/nginx/sites-enabled
 ```
 
 - Configuration
@@ -61,11 +67,17 @@ external-proxy/server-snippets: |
 external-proxy/domain: example.com
 ```
 
+The certificate for a domain is resolved in order:
+
+1. a `kubernetes.io/tls` secret annotated `external-proxy/domain: <domain>` in any watched namespace;
+2. the `spec.tls[].secretName` of any watched ingress whose host matches the domain (the secret is read from that ingress's namespace);
+3. the `--defaultCertSecret`, if set — otherwise the domain is skipped.
+
 ## Release
 
 To create a new release and trigger the GitHub Actions workflow to build and upload the binary, create and push a git tag with the desired version. For example:
 
 ```sh
-git tag v0.0.1
-git push origin v0.0.1
+git tag v0.1.0
+git push origin v0.1.0
 ```
